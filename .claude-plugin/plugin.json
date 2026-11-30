@@ -1,7 +1,7 @@
 {
   "name": "bawwab",
-  "version": "0.1.9",
-  "description": "Bawwab (بوّاب, gatekeeper): scans MCP servers, skills and plugins for malicious behaviour before Claude Code installs them, and quarantines unscanned changes to Claude's configuration.",
+  "version": "0.2.0",
+  "description": "Bawwab (بوّاب, gatekeeper): zero-execution scanner, rootless OS sandbox (`bawwab exec` / `bawwab wrap`), and stateful MCP wire proxy for MCP servers, skills and plugins.",
   "author": {
     "name": "Anas Al-Hamdan"
   },

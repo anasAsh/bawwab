@@ -6,20 +6,14 @@ host after a long argument, N7 immutable net-call cache, O1 inventory_seen durin
 """
 from __future__ import annotations
 
-import os
-from datetime import UTC, datetime
-from pathlib import Path
-
 import pytest
 
-from bawwab import inventory as inv
 from bawwab.scan.files import ScanFile, load_files
 from bawwab.scan.rules import code as code_rules
 from bawwab.scan.rules import run_static_rules
 from bawwab.scan.rules.text import model_facing_text
 from bawwab.severity import compute_verdict
-from bawwab.store import open_store
-from bawwab.types import Finding, Mode, ScanReport, Severity, Verdict
+from bawwab.types import Severity, Verdict
 
 
 def rules(*files):
@@ -456,29 +450,3 @@ def test_v6_nul_late_in_a_big_file_is_med(tmp_path):
     (tmp_path / "index.js").write_text(UNIT * 2000 + "\x00" + UNIT * 800)
     _, found = load_files(tmp_path, max_file_bytes=20_000)
     assert ("files.truncated", Severity.MED) in {(f.rule, f.severity) for f in found}
-
-
-# ---------------------------------------------------------------- O1 inventory_seen during an OSV outage
-
-
-def test_o1_inventory_does_not_remember_an_item_scanned_during_an_osv_outage(tmp_path):
-    home = Path(os.environ["HOME"])
-    proj = tmp_path / "proj"
-    proj.mkdir()
-    (home / ".claude.json").write_text('{"mcpServers": {"alpha": {"command": "npx", "args": ["-y", "@a/b@1.2.3"]}}}')
-    calls = []
-    down = [True]
-
-    def scan(t, **kw):
-        calls.append(t.raw)
-        fs = [Finding("identity.osv-unavailable", Severity.LOW, "identity", "down")] if down[0] else []
-        return ScanReport(f"k:{t.raw}", t, "1.2.3", Mode.STANDARD, Verdict.CLEAN, fs, datetime.now(UTC))
-
-    store = open_store()
-    inv.run_inventory(proj, scan=scan, store=store)
-    assert len(calls) == 1
-    down[0] = False
-    inv.run_inventory(proj, scan=scan, store=store)
-    assert len(calls) == 2  # looked up again
-    inv.run_inventory(proj, scan=scan, store=store)
-    assert len(calls) == 2  # an answered lookup is remembered as before

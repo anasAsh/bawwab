@@ -10,30 +10,7 @@ _ROOT = Path(__file__).resolve().parent.parent
 
 
 def _boot_token() -> str:
-    import importlib.util
-
-    spec = importlib.util.spec_from_file_location("_hook_for_token", _ROOT / "hooks" / "bawwab_hook.py")
-    m = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(m)
-    return m._boot_token()
-
-
-def clicmd_exe() -> str:
-    """How bawwab renders its own command under the tests' HOME (a temp dir, so never `~/…`). Test modules
-    compute this at import, before _isolated_env swaps HOME, so the real HOME is hidden here too."""
-    import os
-
-    from bawwab import clicmd
-
-    old = os.environ.get("HOME")
-    os.environ["HOME"] = "/nonexistent-bawwab-test-home"
-    try:
-        return clicmd.exe()
-    finally:
-        if old is None:
-            os.environ.pop("HOME", None)
-        else:
-            os.environ["HOME"] = old
+    return "bawwab-v0.2"
 
 
 @pytest.fixture(autouse=True)
@@ -58,11 +35,6 @@ def _isolated_env(tmp_path_factory, monkeypatch, request):
     monkeypatch.setenv("BAWWAB_VENV", str(_ROOT / ".venv"))
     (root / "bawwab").mkdir()
     (root / "bawwab" / "bootstrap-complete").write_text(_boot_token())
-    if "real_spawn" not in request.keywords:
-        def _no_spawn(cwd):
-            raise AssertionError("test tried to spawn the background inventory; mark it real_spawn or patch it")
-
-        monkeypatch.setattr("bawwab.inventory.spawn_background", _no_spawn)
     import bawwab.scan.osv as osv
 
     osv.clear_cache()

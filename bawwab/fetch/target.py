@@ -185,32 +185,6 @@ def _uvx_spec_pos(args: list[str]) -> tuple[int, int] | None:
     return None
 
 
-def _runner_args(command: str, args: list[str]) -> tuple[str, int] | None:
-    """(runner kind "npm"|"pypi", offset of the runner's own args within args), or None."""
-    exe = os.path.basename(command or "")
-    if exe in ("npx", "bunx"):
-        return "npm", 0
-    if exe in ("pnpm", "yarn") and args[:1] == ["dlx"]:
-        return "npm", 1
-    if exe == "uvx":
-        return "pypi", 0
-    if exe == "pipx":
-        return "pypi", 1 if args[:1] == ["run"] else 0
-    if exe == "uv" and args[:1] == ["tool"]:
-        return "pypi", 2 if args[:2] == ["tool", "run"] else 1
-    return None
-
-
-def package_position(command: str, args: list[str]) -> tuple[str, int, int] | None:
-    """(kind, index into args, char offset) of the package spec a runner installs; used for pinning."""
-    r = _runner_args(command, args)
-    if r is None:
-        return None
-    kind, off = r
-    pos = (_npx_spec_pos if kind == "npm" else _uvx_spec_pos)(args[off:])
-    return (kind, pos[0] + off, pos[1]) if pos else None
-
-
 def _uvx(raw: str, args: list[str]) -> Target | None:
     pos = _uvx_spec_pos(args)
     spec = args[pos[0]][pos[1]:] if pos else None

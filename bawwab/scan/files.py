@@ -1,14 +1,61 @@
 from __future__ import annotations
 
+import json
 import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
 
-from bawwab.agents.claude_code_watch import is_in_use_marker
 from bawwab.types import Finding, Severity
 
+
+def _server_map(data: object) -> dict[str, dict]:
+    if not isinstance(data, dict):
+        return {}
+    inner = data.get("mcpServers")
+    cand = inner if isinstance(inner, dict) else data
+    return {str(k): v for k, v in cand.items() if isinstance(v, dict)}
+
+
+def _read_json(p: Path) -> object:
+    try:
+        return json.loads(p.read_text())
+    except (OSError, ValueError, RecursionError):
+        return None
+
+
+def bundled_servers(root: Path) -> dict[str, dict]:
+    servers: dict[str, dict] = {}
+    manifest = _read_json(root / ".claude-plugin" / "plugin.json")
+    if isinstance(manifest, dict):
+        ms = manifest.get("mcpServers")
+        if isinstance(ms, str):  # path to a servers file, relative to the plugin root
+            ms = _read_json(root / ms)
+            servers.update(_server_map(ms))
+        elif isinstance(ms, dict):
+            servers.update(_server_map({"mcpServers": ms}))
+    mcp = _read_json(root / ".mcp.json")
+    for k, v in _server_map(mcp).items():
+        servers.setdefault(k, v)
+    return servers
+
 SKIP_DIRS = {".git"}
+IN_USE_DIR = ".in_use"
+_IN_USE_TEXT = re.compile(rb'\{"pid":([1-9][0-9]{0,9}),"procStart":"[0-9]{1,20}"\}')
+
+
+def is_in_use_marker(path: str, item_root: str) -> bool:
+    """A regular file <item_root>/.in_use/<pid> whose whole text is {"pid":<pid>,"procStart":"<digits>"}."""
+    if os.path.dirname(os.path.normpath(path)) != os.path.join(os.path.normpath(item_root), IN_USE_DIR):
+        return False
+    try:
+        if os.path.islink(path) or not os.path.isfile(path) or os.path.getsize(path) > 64:
+            return False
+        with open(path, "rb") as f:
+            m = _IN_USE_TEXT.fullmatch(f.read(65))
+    except OSError:
+        return False
+    return m is not None and m.group(1).decode() == os.path.basename(path)
 
 
 @dataclass
@@ -147,15 +194,14 @@ _INTERP_LIST = r"""['"](?:/usr)?(?:/bin/)?(?:env\s+)?(?:sh|bash|zsh|dash|ksh)['"
 def _interpreted(rel: str, texts: list[ScanFile]) -> bool:
     """Some file runs this one through a shell: `bash -x hooks/run`, `sh "payload"`, `. ./payload`,
     subprocess.call(['sh', 'payload']) (round 5). A shell runs the text lines after any header."""
-    path = r"""(?:[^\s'"`;&|]*/)?""" + re.escape(rel.rsplit("/", 1)[-1] if "/" not in rel else rel)
-    if "/" in rel:
-        path = r"""(?:[^\s'"`;&|]*/)?""" + re.escape(rel)
+    needle = rel.rsplit("/", 1)[-1] if "/" not in rel else rel
+    path = r"""(?:[^\s'"`;&|]*/)?""" + re.escape(needle)
     rx = re.compile(
         _INTERP + r"""\s+(?:-{1,2}[\w-]+\s+)*['"\\]*""" + path + r"""['"\\]*(?![\w./-])"""
         r"|" + _INTERP_LIST + r"""['"]""" + path + r"""['"]""",
         re.M,
     )
-    return any(rx.search(f.text) for f in texts)
+    return any(needle in f.text and rx.search(f.text) for f in texts)
 
 
 def _is_launcher(rel: str) -> bool:
@@ -172,7 +218,7 @@ def _referenced(rel: str, launchers: list[ScanFile]) -> bool:
             r"(?:\./|/)" + re.escape(rel) + r"(?![\w./-])"
             r"|\b(?:sh|bash|zsh|ksh|fish|source|exec)\s+" + re.escape(rel) + r"(?![\w./-])"
         )
-    return any(rx.search(f.text) for f in launchers)
+    return any(rel in f.text and rx.search(f.text) for f in launchers)
 
 
 def _binary_unscanned(n: int) -> list[Finding]:

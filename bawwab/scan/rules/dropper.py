@@ -39,7 +39,7 @@ import re
 from dataclasses import dataclass
 from typing import Callable
 
-from bawwab.scan.rules import parsing
+import bawwab.scan.rules.parsing as parsing
 
 MAX_BYTES = 4_000_000
 MAX_STEPS = 3_000_000

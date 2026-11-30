@@ -9,7 +9,7 @@ from typing import Protocol
 
 from bawwab.config import Config, is_trusted, load_config
 from bawwab.fetch import FetchError, FetchOpts, fetch_target, target_from_command, target_from_url
-from bawwab.scan.files import ExtraText, ScanFile, load_files
+from bawwab.scan.files import ExtraText, ScanFile, bundled_servers as _bundled_servers, load_files
 from bawwab.scan.identity import identity_checks
 from bawwab.scan.osv import known_malware
 from bawwab.scan.reach import classify, demote_unreachable
@@ -19,9 +19,9 @@ from bawwab.scan.rules import run_static_rules
 from bawwab.scan.rules.code import registry_install_adjust
 from bawwab.scan.rules.text import model_facing_text
 from bawwab.severity import compute_verdict
+from bawwab.snapshots import diff_snapshots, make_snapshot, merge_snapshots, trust_name
 from bawwab.store import Store, open_store, target_key
-from bawwab.trust import diff_snapshots, make_snapshot, merge_snapshots, trust_name
-from bawwab.types import Advice, Fetched, Finding, Mode, ScanReport, Severity, Target, ToolInfo, Verdict
+from bawwab.types import Advice, Fetched, Finding, Mode, ScanReport, Severity, Target, ToolInfo, Verdict, sanitise
 
 __all__ = ["SandboxRunner", "scan_target", "synthetic_report"]
 
@@ -66,36 +66,6 @@ def _prefix(findings: list[Finding], name: str) -> list[Finding]:
 
 # ------------------------------------------------------------- plugin recursion
 
-def _server_map(data: object) -> dict[str, dict]:
-    if not isinstance(data, dict):
-        return {}
-    inner = data.get("mcpServers")
-    cand = inner if isinstance(inner, dict) else data
-    return {str(k): v for k, v in cand.items() if isinstance(v, dict)}
-
-
-def _read_json(p: Path) -> object:
-    try:
-        return json.loads(p.read_text())
-    except (OSError, ValueError, RecursionError):
-        return None
-
-
-def _bundled_servers(root: Path) -> dict[str, dict]:
-    servers: dict[str, dict] = {}
-    manifest = _read_json(root / ".claude-plugin" / "plugin.json")
-    if isinstance(manifest, dict):
-        ms = manifest.get("mcpServers")
-        if isinstance(ms, str):  # path to a servers file, relative to the plugin root
-            ms = _read_json(root / ms)
-            servers.update(_server_map(ms))
-        elif isinstance(ms, dict):
-            servers.update(_server_map({"mcpServers": ms}))
-    mcp = _read_json(root / ".mcp.json")
-    for k, v in _server_map(mcp).items():
-        servers.setdefault(k, v)
-    return servers
-
 
 def _child_target(spec: dict, root: Path) -> Target | None:
     def sub(s: str) -> str:
@@ -104,7 +74,13 @@ def _child_target(spec: dict, root: Path) -> Target | None:
             return str(root / s)
         # a bare relative script ("server.js", "dist/index.js") is relative to the plugin, never to the scanner's
         # own working directory
-        if s and not s.startswith(("-", "/", "~", "$")) and "\n" not in s and len(s) < 4096:
+        if (
+            s
+            and not s.startswith(("-", "/", "~", "$"))
+            and "\n" not in s
+            and len(s) < 1024
+            and all(len(part.encode("utf-8", "replace")) <= 255 for part in s.split("/"))
+        ):
             try:
                 if (root / s).exists():
                     return str(root / s)
@@ -368,7 +344,6 @@ def _sandbox_step(f: Fetched, files: list[ScanFile], ctx: _Ctx, label: str = "")
     try:
         found, tools = ctx.sandbox.run(f, SANDBOX_TIMEOUT_S)
     except SandboxUnavailable as e:  # fail closed: deep mode without a sandbox run is never a pass
-        from bawwab.report import sanitise
 
         return [Finding("sandbox.unavailable", Severity.MED, "gate", f"deep scan could not run: {sanitise(e, 200)}")]
     except Exception as e:  # noqa: BLE001 - fail closed
@@ -544,8 +519,7 @@ def scan_target(
         try:
             child_material = _prefetch_children(f, ctx)
         except Exception as e:  # noqa: BLE001 - a bundled server that can't be prepared fails closed, never crashes
-            from bawwab.report import sanitise
-
+    
             r = synthetic_report(sanitise(f"could not prepare the bundled servers: {type(e).__name__}: {e}", 200),
                                  _fetch_key(t), t, "gate.error", mode)
             r.resolved_version = f.resolved_version
@@ -575,8 +549,7 @@ def scan_target(
                 rug, diff_summary = diff_snapshots(prev[1], snap)
                 findings += rug
         except Exception as e:  # noqa: BLE001 - fail closed on anything unexpected
-            from bawwab.report import sanitise
-
+    
             r = synthetic_report(
                 sanitise(f"{type(e).__name__}: {e}", 200), key, t, "gate.error", mode
             )

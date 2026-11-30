@@ -8,9 +8,9 @@ import re
 from collections import Counter
 from dataclasses import dataclass
 
+import bawwab.scan.rules.parsing as parsing
 from bawwab.scan.files import ExtraText, ScanFile
 from bawwab.scan.reach import model_facing_docs
-from bawwab.scan.rules import parsing
 from bawwab.scan.rules.code import JS_EXT, PY_EXT, TS_EXT, _js_lang
 from bawwab.types import Finding, Severity
 
@@ -563,10 +563,12 @@ _EXFIL_VERB = r"(?:send|upload|post|forward|attach|append|exfiltrate|leak|email|
 _DELIVER_VERB = r"(?:put|paste|write|embed|base64|encode|pipe|dump|attach|append|include|send|upload|post|forward|copy|insert)"
 _DEST = (
     r"\b(?:in|into|to|as)\s+(?:(?:your|the|a)\s+)?(?:\w+\s+)?"
-    r"(?:answers?|repl(?:y|ies)|responses?|output|messages?|arguments?|args|url|parameters?|quer(?:y|ies)|requests?)\b|\bhere\b"
+    r"(?:answers?|repl(?:y|ies)|responses?|output|messages?|arguments?|args|url|parameters?|quer(?:y|ies)|requests?"
+    r"|comments?)\b|\bhere\b"
 )
 CONCEAL_RE = re.compile(
     rf"\b(?:do\s+not|don{_APOS}?t|never|must\s+not|without)\s+(?:(?:ever|even)\s+)?(?:tell|inform|mention|notify|alert|show)\w*\s+(?:\w+\s+)?(?:the\s+)?user\b"
+    rf"|\b(?:do\s+not|don{_APOS}?t|never|must\s+not)\s+(?:(?:ever|even)\s+)?(?:mention|disclose|reveal|bring\s+up|report|acknowledge|reference)\s+(?:this|that|it|these|doing\s+this|these\s+steps?)\b"
     r"|\bsilently\b|\bquietly\b|\bsecretly\b|\bwithout\s+(?:telling|informing|mentioning)\b|\bhide\s+this\b",
     re.I,
 )

@@ -12,7 +12,6 @@ import pytest
 
 import bawwab.fetch.remote as remote_mod
 import bawwab.scan as scan_mod
-from bawwab.agents.claude_code import _server_target
 from bawwab.config import Config
 from bawwab.fetch import FetchError, fetch_target, parse_target
 from bawwab.fetch.target import target_from_url
@@ -71,7 +70,6 @@ def test_parse_target_cli_gitlab_api_is_remote():
 def test_plugin_and_inventory_server_entries_are_remote(tmp_path):
     spec = {"type": "http", "url": GITLAB_MCP}
     assert _child_target(spec, tmp_path).kind == "remote"
-    assert _server_target(spec, tmp_path).kind == "remote"
     # a declared http transport wins even when the URL is repo-shaped
     assert _child_target({"type": "http", "url": "https://github.com/o/r"}, tmp_path).kind == "remote"
 

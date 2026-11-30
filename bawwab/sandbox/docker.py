@@ -21,11 +21,10 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from bawwab.report import sanitise
 from bawwab.sandbox.canary import HOME, decoy_env, decoy_files, make_canaries
 from bawwab.sandbox.observe import Observation, analyze
 from bawwab.sandbox.plan import WORK, Plan, plan_for
-from bawwab.types import Fetched, Finding, Severity, ToolInfo
+from bawwab.types import Fetched, Finding, Severity, ToolInfo, sanitise
 
 SANDBOX_UID = "10001:10001"
 PROXY_UID = "65534:65534"

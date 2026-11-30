@@ -2,42 +2,17 @@ from __future__ import annotations
 
 import re
 import shlex
-import unicodedata
 
-from bawwab.clicmd import cmd
 from bawwab.scan.rules.catalog import CATALOG
 from bawwab.store import Store
-from bawwab.types import Advice, Finding, Mode, ScanReport, Severity, Verdict
+from bawwab.types import MAX_LINE, Advice, Finding, Mode, ScanReport, Severity, Verdict, sanitise
 
-MAX_LINE = 160
-_ANSI = re.compile(
-    r"\x1b\[[0-?]*[ -/]*[@-~]"  # CSI
-    r"|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?"  # OSC
-    r"|\x1b[PX^_][^\x1b]*(?:\x1b\\)?"  # DCS/SOS/PM/APC
-    r"|\x1b[@-Z\\-_]"  # other 2-byte escapes
-)
-_NEWLINES = re.compile(r"[\r\n\t\v\f\u0085  ]+")
+
+def cmd(sub: str = "") -> str:
+    return f"bawwab {sub}".strip()
+
+
 _SEV_LABEL = {Severity.CRITICAL: "CRIT", Severity.HIGH: "HIGH", Severity.MED: "MED", Severity.LOW: "LOW"}
-
-
-def sanitise(s: object, cap: int | None = MAX_LINE) -> str:
-    """Make untrusted text safe to print: no escapes, control/format chars or newlines; capped."""
-    text = _ANSI.sub("", str(s))
-    text = _NEWLINES.sub(" ", text)
-    text = "".join(c for c in text if unicodedata.category(c) not in ("Cc", "Cf", "Cs", "Co"))
-    text = text.strip()
-    if cap is not None and len(text) > cap:
-        text = text[: cap - 1] + "…"
-    return text
-
-
-def sanitise_lines(text: str, cap: int = 400) -> str:
-    """sanitise() line by line: real newlines and each line's indent kept; no escapes or control characters."""
-    out = []
-    for line in str(text).split("\n"):
-        body = sanitise(line, cap)
-        out.append(" " * (len(line) - len(line.lstrip(" "))) + body if body else "")
-    return "\n".join(out)
 
 
 def _name(r: ScanReport) -> str:
@@ -76,23 +51,6 @@ def distinct_findings(findings: list[Finding]) -> list[Finding]:
     return [f for f, _ in out]
 
 
-def why_text(findings: list[Finding], cap: int = 90) -> str:
-    """The plain-language WHY: the distinct rule titles, most severe first, in a few words."""
-    titles: list[str] = []
-    for f in sorted(findings, key=lambda f: -f.severity.rank):
-        info = CATALOG.get(f.rule) or (CATALOG["judge"] if f.rule.startswith("judge.") else None)
-        t = info.title if info else f.rule
-        t = t[:1].lower() + t[1:]
-        if t not in titles:
-            titles.append(t)
-    if not titles:
-        return "not accepted (no scan result)"
-    text = "; ".join(titles[:2])
-    if len(titles) > 2:
-        text += f" (+{len(titles) - 2} more)"
-    return sanitise(text, cap)
-
-
 def _loc(f: Finding) -> str:
     if f.file:
         return f"{f.file}:{f.line}" if f.line else f.file
@@ -117,12 +75,6 @@ def shown_advice(advice: Advice | None, verdict: Verdict) -> tuple[str, str] | N
     if rec in _KEEPS and verdict == Verdict.MALICIOUS:
         return "cant-tell", "a keep recommendation is never allowed for a MALICIOUS verdict"
     return rec, reason
-
-
-def advice_short(advice: Advice | None, verdict: Verdict) -> str:
-    """The quarantine table's ADVICE cell: keep / care / don't / ? , or - when there is none."""
-    shown = shown_advice(advice, verdict)
-    return ADVICE_SHORT[shown[0]] if shown else "-"
 
 
 def format_advice(advice: Advice | None, verdict: Verdict, indent: str = "") -> list[str]:
@@ -179,38 +131,6 @@ def format_report(r: ScanReport, approval_id: str | None = None) -> str:
     if ordered and ordered[0].id:
         lines.append(f"Explain a finding:  ! {cmd('explain')} {sanitise(ordered[0].id)}")
     return "\n".join(lines)
-
-
-FOR_CLAUDE = ("For Claude: ask the user with AskUserQuestion (see the bawwab skill); never run approve or reject "
-              "yourself, and never install it another way.")
-
-
-def table(rows: list[tuple[str, ...]], indent: str = "  ") -> list[str]:
-    """Rows of already-sanitised cells, each column padded to its widest cell; the last column is left ragged."""
-    if not rows:
-        return []
-    widths = [max(len(r[i]) for r in rows) for i in range(len(rows[0]) - 1)]
-    return [indent + "  ".join([c.ljust(w) for c, w in zip(r, widths)] + [r[-1]]).rstrip() for r in rows]
-
-
-def decision_lines(items: list[tuple[str, str, bool]], details: str, remove: bool = False) -> list[str]:
-    """The commands, once: keep (and keep --force for MALICIOUS items), remove, details. Every approve/reject line
-    names its items as a trailing `# comment`. items: (id, name, malicious), all already sanitised."""
-    keep = [(i, n) for i, n, m in items if not m]
-    force = [(i, n) for i, n, m in items if m]
-
-    def line(label: str, args: str, group: list[tuple[str, str]]) -> str:
-        return f"  {label}  ! {cmd(args)} {' '.join(i for i, _ in group)}  # {', '.join(n for _, n in group)}"
-
-    out = []
-    if keep:
-        out.append(line("keep:   ", "approve", keep))
-    if force:
-        out.append(line("keep (MALICIOUS, overrides the block):", "approve --force", force))
-    if remove:
-        out.append(line("remove: ", "reject", keep + force))
-    out.append(f"  details:  ! {cmd(details)}")
-    return out
 
 
 def item_id_report(store: Store, item_id: str) -> tuple[ScanReport, str | None] | None:

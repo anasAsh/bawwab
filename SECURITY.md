@@ -5,11 +5,11 @@ Thank you for helping keep the gate shut.
 
 ## What counts as a security issue
 
-- **Bypasses.** A malicious MCP server, skill or plugin that ends up installed or active without Bawwab blocking or quarantining it.
-- **False "clean".** Malicious code that Bawwab scans as *clean*. This matters most for code that reads credentials and sends them out, or that evaluates downloaded or decoded code.
-- **Breaking the gatekeeper.** Making Bawwab approve something, clear a quarantine, or disable itself without the user.
-- **Execution during a scan.** Any way scanning a package runs that package's code outside the sandbox.
-- **Injection through reports.** Scanned text that steers Claude through Bawwab's own output.
+- **OS sandbox escapes (`bawwab exec`).** A sandboxed MCP server reading protected credentials (`~/.ssh`, `~/.aws`, `~/.claude`, workspace `.env*`, macOS Keychain) or leaking scrubbed environment secrets under `bwrap`, Linux Landlock, or macOS Seatbelt without `--no-sandbox` / `--allow-path` / `--allow-env`.
+- **Wire proxy bypasses (`bawwab exec` / `bawwab exec --url`).** A poisoned `tools/list`, `prompts/list`, or `resources/list` response, mid-session `notifications/tools/list_changed` rug-pull, or unsolicited `sampling/createMessage` / `elicitation/create` request reaching the client unblocked.
+- **False "clean" on the scanner (`bawwab scan`).** Malicious code that Bawwab scans as *clean*—especially credential exfiltration, obfuscated eval, remote download-and-execute, or prompt-injection payloads.
+- **Execution during a scan.** Any way `bawwab scan` (standard mode) executes scanned package code outside `--deep` Docker isolation.
+- **Injection through reports.** Scanned text that steers Claude or injects terminal escapes through Bawwab's own CLI or MCP output.
 
 False positives (a legitimate package flagged as suspicious) are bugs, not security issues. Please open a normal issue for those.
 
@@ -20,7 +20,7 @@ False positives (a legitimate package flagged as suspicious) are bugs, not secur
 Report it privately through GitHub's **[Report a vulnerability](https://github.com/anasAsh/bawwab/security/advisories/new)** button
 (Security tab → Advisories). Include:
 
-1. The Bawwab version or commit (`bawwab --version`, or `git rev-parse HEAD`).
+1. The Bawwab version or commit (`git rev-parse HEAD`).
 2. A **minimal, harmless** reproduction. Use canary values such as `BAWWAB-CANARY` and `.invalid` hosts. Never use live malware or real credentials.
 3. What you expected Bawwab to do, and what it did.
 
@@ -30,44 +30,20 @@ Report it privately through GitHub's **[Report a vulnerability](https://github.c
 - A fix, or a documented limitation, usually within **30 days**, depending on severity.
 - Credit in the release notes and the **Bypass Hall of Fame** below, unless you'd rather stay anonymous.
 
-## Known limitations
+## Architecture & known limitations (v0.2)
 
-Static analysis can be dodged by determined obfuscation. Bawwab's defence in depth (a Claude review that can only raise risk,
-a "never below suspicious" floor for credential-plus-network code, and an effect check on what actually changed) raises the bar
-but does not promise perfection. Reports that show a way past *all* layers are especially valuable.
+Starting in **v0.2**, Bawwab enforces runtime isolation at the **operating-system and wire-protocol boundaries** rather than attempting same-UID Bash parsing inside Claude Code's own shell:
 
-Bawwab and Claude's tool shell run as the same OS user, so bawwab cannot fully keep its user-only commands
-(`approve`, `reject`, `init --skip`, `effects --retry`) from Claude. What the gate refuses is exactly this:
-
-- direct and wrapper invocations it recognises: under bawwab's name, through a renamed symlink or copy of its
-  launcher or console script, through `python -m bawwab` or `python -c` code that imports bawwab, and shell writes
-  to its store, plugin data dir or venv;
-- calls inside scripts it reads: a file named on the command line and run by `sh`/`bash`/`dash`/`zsh`/`ksh`,
-  `.`/`source`, `./file` or `make` (its makefiles and the literal, non-glob includes that exist in make's own
-  directory), checked as it is when the gate reads it, three nested files deep; and in a file run by
-  `python`/`node`/…, calls in a form the gate recognises (literal single-line calls in plain strings or argv lists
-  in that file only). A script the gate can't read, over 1 MB or nested deeper is refused too;
-- git `!` aliases holding such a call, set on the command line: `git -c alias.X='!…'` and
-  `git config [--global|--local|-f F] alias.X '!…'`;
-- writing such a call, in a form the gate recognises, into a file (Write/Edit, `tee`, heredocs, redirects).
-
-Every hit is a deny. Whether a deny is a plain refusal (no pending approval, no `bawwab approve` suggestion: the
-user runs the command themselves) or an approvable block is best-effort. Hits inside files the gate reads, in
-command-line aliases and in writes are usually plain; direct calls and files it can't check are usually
-approvable; some write and alias forms still get an approvable block, and a few direct calls can come out plain.
-
-It does **not** cover: a script changed earlier in the same command (a `git checkout`, `git pull`, `cp` or
-download before running it), copies, moves, `install` and `rsync` of scripts (a copied script is still read
-when a covered runner runs it), multi-line argv lists, JS template literals and other interpolated strings, and
-imports in Python/Node code, aliases written into a git config file or set through `GIT_CONFIG_*`, git hooks and
-other config-borne commands, npm/yarn/pnpm/just/tox scripts, build tools, make includes computed at make time or
-matched by a glob, `make -I` include paths, `MAKEFILES=`, `make --eval`, `SHELL :=` in a makefile, process
-substitution, `$(cat f)` and `eval`,
-`BASH_ENV`, compiled programs, runtime-computed paths, or any program Claude writes and then runs. An agent
-instructed to bypass bawwab (for example by prompt injection) could approve through those routes, or by forging
-bawwab's state directly. Isolating bawwab's state from Claude (a separate OS user or a sandbox) is the only full
-answer today; user-presence approval through a channel the model can't drive is planned for v1.1. Reports of a
-route the list above says is refused are in scope; the routes it says are not covered are known limitations.
+1. **OS process sandbox (`bawwab exec`):**
+   - **Linux (`bwrap`, preferred):** Default-deny `$HOME` (`--tmpfs $HOME --tmpfs /tmp`), `--unshare-pid --proc /proc`, `--unshare-ipc`, `--unshare-uts`, `--die-with-parent`, `--unshare-net` by default (opt-in `--allow-net`), `/dev/null` masking of workspace `.env*` files, and Python-side environment scrubbing (never passing secrets on argv).
+   - **Linux Landlock fallback:** Automatically engages kernel Landlock ABI v1 filesystem allowlisting (default-denying `$HOME` and workspace `.env*`) when unprivileged user namespaces for `bwrap` are restricted by AppArmor or container policies. Note that Landlock ABI v1 restricts filesystem access only (it does not provide network or PID namespace isolation; enable `bwrap` userns for full network/PID isolation).
+   - **macOS (`sandbox-exec` Seatbelt):** Default-deny `(deny default)` profile with case-insensitive `(?i)` regex blocks on credential paths and `.env*` files, Mach lookup blocks on `com.apple.SecurityServer` (Keychain) and `com.apple.pasteboard.1`, and opt-in outbound networking.
+2. **Stateful MCP JSON-RPC wire proxy (`bawwab exec` and `bawwab exec --url`):**
+   - Correlates client `id -> method`, aggregates `nextCursor` pagination, resets on `notifications/tools/list_changed`, blocks unsolicited `sampling/createMessage` and `elicitation/create`, and runs deterministic `<10 ms` prompt-injection, rug-pull diff, and cross-server shadowing checks on the wire.
+3. **Lightweight guardrail hook (`hooks/bawwab_hook.py`):**
+   - Explicitly **not** a same-UID security boundary against an adversarial agent running as your OS user. It is a low-friction tripwire that warns at `SessionStart` about unwrapped `.mcp.json` servers and prompts on direct `claude mcp add` / `claude plugin install` or config edits.
+4. **Static analysis limits:**
+   - Static rules can still be evaded by determined obfuscation; combine `bawwab scan` (and `--deep` Docker sandboxing) with running installed MCP servers inside `bawwab exec` / `bawwab wrap`.
 
 ## Bypass Hall of Fame
 

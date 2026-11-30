@@ -35,7 +35,7 @@ import time
 from dataclasses import dataclass
 from typing import Callable
 
-from bawwab.scan.rules import parsing
+import bawwab.scan.rules.parsing as parsing
 
 PY_EXT = (".py",)
 TS_EXT = (".ts", ".mts", ".cts", ".tsx")
@@ -75,8 +75,8 @@ class EnvCopy:
     budget: bool = False  # the work budget ran out (R47 e)
 
 
-BUDGET_STEPS = 500_000  # resolution / use / sink steps per file (R47 e); real bundles stay under about 300k
-BUDGET_SECONDS = 2.0
+BUDGET_STEPS = 500_000  # deterministic resolution / use / sink steps per file (R47 e); real bundles stay under ~300k
+BUDGET_SECONDS = 30.0  # kept for backwards compatibility; tick() is deterministic by step count
 
 
 class BudgetExceeded(Exception):
@@ -86,11 +86,11 @@ class BudgetExceeded(Exception):
 class _Budget:
     def __init__(self, steps: int = BUDGET_STEPS, seconds: float = BUDGET_SECONDS):
         self.left = steps
-        self.deadline = time.monotonic() + seconds
+        self.deadline = seconds
 
     def tick(self, n: int = 1) -> None:
         self.left -= n
-        if self.left < 0 or (self.left & 0x3FF) < n and time.monotonic() > self.deadline:
+        if self.left < 0:
             raise BudgetExceeded
 
 

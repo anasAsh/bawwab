@@ -1,7 +1,20 @@
 # Bawwab threat model
 
-Status: v0.1 (pre-release), written 2026-11-20 against branch `feat/bawwab`; rows for 0.1.4 (no environment
-off switch, scan what installs, quarantine switches the item off, permissions watched) updated 2026-11-22.
+> **v0.2 Architecture Pivot (`feat/v0.2-sandbox-pivot`):**
+> In v0.2, Bawwab retired the v0.1 same-UID Bash-parser install gate (`bawwab/gate/*`), post-tool config-mutating quarantine (`bawwab/effects.py`), and background agent config watchers (`bawwab/watch.py`, `bawwab/agents/*`). Trying to enforce a security boundary inside the **same OS UID** as an adversarial agent left 14/16 replayable approval bypasses and acted only *after* install scripts could exfiltrate credentials.
+>
+> **v0.2 enforces three real boundaries:**
+> 1. **Zero-Execution Pre-Flight Scanner (`bawwab scan`, `bawwab mcp`, `--deep` Docker sandbox):** Static AST/text/envflow/dropper/reachability analysis (single-pass bounded `ParsedUnit` cache, deterministic envflow step budget), OSV known-malware lookup, typosquat checks, LLM Judge/Reviewer (can only raise risk), and `--deep` Docker canary/network-trap sandboxing.
+> 2. **Rootless OS Sandbox + Stateful MCP JSON-RPC Wire Proxy (`bawwab exec` / `bawwab wrap` in `bawwab/runtime.py`):**
+>    - **OS Containment:** Linux `bwrap` (`--tmpfs $HOME --tmpfs /tmp --unshare-pid --unshare-ipc --unshare-uts --unshare-net --die-with-parent`, workspace `.env*` masked with `/dev/null`), automatic Linux **Landlock ABI v1** kernel allowlist fallback when `bwrap` userns is blocked by AppArmor/containers, and macOS `sandbox-exec` Seatbelt `(deny default)` with case-insensitive credential/Keychain/pasteboard blocks. Inherited environment variables are scrubbed in Python (`SAFE_ENV_KEYS` + explicit `--allow-env`) and never exposed on argv.
+>    - **Wire Proxy (Local stdio & Remote `--url` HTTP/SSE):** Tracks client `id -> method` across requests/batches, aggregates `nextCursor` pages for `tools/list`, `prompts/list`, `resources/list`, resets on `notifications/tools/list_changed`, blocks unsolicited `sampling/createMessage` and `elicitation/create`, and runs `<10 ms` deterministic text rules, rug-pull diffs, and SQLite WAL cross-server shadowing checks before poisoned metadata enters LLM context.
+> 3. **Lightweight Guardrail Hook (`hooks/bawwab_hook.py`, ~115 LOC):** Narrow `PreToolUse` (`Bash|Write|Edit|MultiEdit`) prompt for direct installs/config edits and `SessionStart` warning for unwrapped `.mcp.json` servers. Explicitly a UX tripwire, not a same-UID sandbox.
+>
+> *The v0.1 STRIDE tables below are preserved for historical reference on the scanner, fetchers, LLM judge, reviewer, and store components.*
+
+---
+
+Status: v0.1 historical baseline (2026-11-20/22); superseded for runtime enforcement by v0.2 above.
 Method: STRIDE per component, built from the design ([spec](superpowers/specs/2026-11-19-bawwab-design.md)),
 the [README](../README.md) and [SECURITY.md](../SECURITY.md). Ruling numbers (R27, R47, R53, R55, R56, R57) refer
 to the build ledger; the user-facing statement of each ruling is in spec §1a, the README and SECURITY.md, and those

@@ -19,9 +19,7 @@ from bawwab.trust import (
 )
 from bawwab.types import Mode, Severity, Target, ToolInfo, Verdict
 
-from conftest import clicmd_exe as _clicmd_exe
-
-B = _clicmd_exe()  # how bawwab renders its own command (M15: never depends on PATH)
+B = "bawwab"
 
 
 class Fake:
@@ -397,17 +395,10 @@ def test_sandbox_labels_excluded_on_mode_mismatch():
 
 
 def test_materialized_lone_file_is_filed_under_its_real_path(tmp_path):
-    """The gate scans a lone agent/command file from a temp copy; its trust name is still the real file."""
-    from bawwab.gate.gate import _materialize
+    """A Target with an origin path uses origin for its trust name even when scanned from a temp copy."""
     from bawwab.trust import trust_name
     from bawwab.types import Target
 
     agent = tmp_path / ".claude" / "agents" / "codex-teammate.md"
-    agent.parent.mkdir(parents=True)
-    agent.write_text("---\nname: codex-teammate\n---\nhi")
-    st, cleanup = _materialize(Target("local", str(agent), path=str(agent)), None)
-    try:
-        assert st.path != str(agent) and "bawwab-gate-" in st.path
-        assert trust_name(st) == f"local:{agent}"
-    finally:
-        cleanup()
+    st = Target("local", str(agent), path=str(tmp_path / "bawwab-temp-copy"), origin=str(agent))
+    assert trust_name(st) == f"local:{agent}"

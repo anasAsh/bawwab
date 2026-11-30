@@ -556,7 +556,7 @@ def test_child_argv_unchanged_without_a_limit_and_missing_exe_raises(monkeypatch
 
 
 def test_every_spawn_site_restores_the_limit():
-    for rel in ("bawwab/fetch/git.py", "bawwab/scan/judge/backends.py", "bawwab/inventory.py", "bawwab/cli.py"):
+    for rel in ("bawwab/fetch/git.py", "bawwab/scan/judge/backends.py", "bawwab/runtime.py"):
         assert "child_argv(" in (ROOT / rel).read_text(), rel
 
 

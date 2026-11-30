@@ -12,9 +12,7 @@ from mcp.server.mcpserver import MCPServer
 
 from bawwab.mcp_server import mcp
 
-from conftest import clicmd_exe as _clicmd_exe
-
-B = _clicmd_exe()  # how bawwab renders its own command (M15: never depends on PATH)
+B = "bawwab"
 
 FIX = Path(__file__).parent / "fixtures"
 

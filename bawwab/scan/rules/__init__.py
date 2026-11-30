@@ -3,8 +3,8 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Protocol
 
+import bawwab.scan.rules.code as code
 from bawwab.scan.files import ExtraText, ScanFile
-from bawwab.scan.rules import code
 from bawwab.scan.rules.catalog import CATALOG, RuleInfo
 from bawwab.scan.rules.code import CODE_RULES
 from bawwab.scan.rules.text import TEXT_RULES

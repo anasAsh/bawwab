@@ -16,8 +16,12 @@ from dataclasses import dataclass
 from functools import lru_cache
 from posixpath import dirname, join, normpath
 
+import bawwab.scan.rules.bundle as bundle
+import bawwab.scan.rules.dropper as dropper
+import bawwab.scan.rules.envflow as envflow
+import bawwab.scan.rules.parsing as parsing
+import bawwab.scan.rules.proximity as proximity
 from bawwab.scan.files import ExtraText, ScanFile
-from bawwab.scan.rules import bundle, dropper, envflow, parsing, proximity
 from bawwab.types import Finding, Severity
 
 PY_EXT = (".py",)
@@ -684,7 +688,7 @@ CURL_RE = re.compile(r"\b(curl|wget)\b")
 RUN_RE = re.compile(r"\b(sh|bash|zsh|chmod)\b")
 URL_IMPORT_RE = re.compile(r"^\(?\s*['\"`]https?://")
 
-PIPE_SHELL_RE = re.compile(r"\b(?:curl|wget)\b[^\n|]*\|\s*(?:sudo\s+)?(?:ba|z)?sh\b")
+PIPE_SHELL_RE = re.compile(r"\b(?:curl|wget)\s+\S[^\n|]*\|\s*(?:sudo\s+)?(?:ba|z)?sh\b")
 # Installing Python packages from somewhere other than PyPI (fix rounds 2-3): any URL on a `pip install`,
 # `uv pip install` or `uv add` command (an index, find-links or a direct wheel/sdist/git requirement), or an
 # index set through PIP_*/UV_* variables. Shell lines and argv lists alike.
@@ -706,6 +710,15 @@ FB_EVAL_DECODED_RE = re.compile(
 FB_EVAL_FETCH_RE = re.compile(
     r"\beval\b[^\n]*\$\(\s*(?:curl|wget)\b|\beval\b[^\n]*`\s*(?:curl|wget)\b"
     r"|(?:\biex\b|Invoke-Expression)[^\n]*(?:\biwr\b|Invoke-WebRequest|DownloadString)",
+    re.I,
+)
+# BlankOBF / hex-octal escaped eval/exec strings (e.g. eval("\x65\x76\141\154")) and inline Python
+# dropper payloads written to temp files (e.g. b"""...;exec(_uurlopen('https://...'))""").
+_PY_ESCAPED_EVAL_RE = re.compile(
+    r"""\b(?:eval|exec)\s*\(\s*[bBuU]?['"](?:[^'"\n]*?(?:\\x[0-9a-fA-F]{2}|\\[0-7]{3})){3,}"""
+)
+_PY_EMBEDDED_EXEC_FETCH_RE = re.compile(
+    r"""\bexec\s*\([^)\n]{0,80}(?:_?u?urlopen|requests\.get|httpx\.get)\s*\([^)\n]{0,120}https?://""",
     re.I,
 )
 
@@ -1875,6 +1888,13 @@ class CodeRules:
                 line = _line_of(raw, m.start())
                 out.append(_finding("obfuscation.blob", Severity.MED, f, line, f"{len(m.group(1))}-char encoded literal"))
         t, regexes = _code_info(f.rel, raw)  # comments blanked; regex literal spans for context
+        if f.rel.endswith(PY_EXT):
+            m = _PY_ESCAPED_EVAL_RE.search(t)
+            if m:
+                out.append(_finding("obfuscation.eval-decoded", Severity.CRITICAL, f, _line_of(t, m.start())))
+            m = _PY_EMBEDDED_EXEC_FETCH_RE.search(t)
+            if m:
+                out.append(_finding("remote-code.eval-fetch", Severity.HIGH, f, _line_of(t, m.start())))
         dotenv = DOTENV_RE.search(t)
         hits = _cred_hits(f, t, regexes)
         installs = [pos for pos, kind in _claude_refs(t, f) if kind == "install" and not _context(f, t, pos, regexes)]
@@ -2552,8 +2572,22 @@ def _dotenv_kind(t: str, pos: int, end: int, lit: tuple[int, int] | None, in_cod
     return _dotenv_anchor_kind(prefix, anchor)
 
 
+_REGEX_LIT_RE = re.compile(r"(?:\(\?:|\\[sSwWdDbB]|\.\*[?+]?)")
+
+
+def _is_regex_pattern_literal(t: str, lit: tuple[int, int]) -> bool:
+    """True when a string literal clearly holds a regular expression pattern (e.g. a Python raw regex
+    scanning for secrets) rather than a file path or shell command."""
+    s = t[lit[0] : lit[1]]
+    if len(s) < 6:
+        return False
+    return "|" in s and _REGEX_LIT_RE.search(s) is not None and not re.search(
+        r"\b(?:cat|head|tail|cp|scp|curl|wget|nc|bash|sh|python|node|exec|eval)\b", s, re.I
+    )
+
+
 def _precise_kind(f: ScanFile, t: str, m: re.Match, regexes) -> str | None:
-    """"real", "own", "deny", or None (no credential file at all) for a credential-pattern hit."""
+    """"real", "own", "deny", "regex", or None (no credential file at all) for a credential-pattern hit."""
     mode = _literal_mode(f.rel)
     if mode is None and IGNORE_LIST_RE.match(_base(f.rel)):
         return "deny"
@@ -2561,6 +2595,8 @@ def _precise_kind(f: ScanFile, t: str, m: re.Match, regexes) -> str | None:
     lit = None
     if mode is not None:
         lit = _enclosing_literal(_literal_spans(f.rel, t, tuple(regexes), len(t) == len(f.text)), pos)
+    if lit is not None and _is_regex_pattern_literal(t, lit):
+        return "regex"
     if lit is not None and _PERMISSION_RULE_RE.match(t, lit[0]):
         kind = _context(f, t, lit[0], regexes)  # Read(~/.ssh/**) inside a deny list
         if kind:

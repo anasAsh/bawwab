@@ -73,6 +73,17 @@ def _fail(e: BaseException) -> CallToolResult:
     return CallToolResult(content=[TextContent(text=msg)], is_error=True)
 
 
+def _is_self_path(path: str | None) -> bool:
+    if not path:
+        return False
+    try:
+        root = Path(__file__).resolve().parent.parent
+        target = Path(path).resolve()
+        return target == root and (target / "bawwab" / "mcp_server.py").is_file()
+    except OSError:
+        return False
+
+
 def _scan_sync(spec: str, deep: bool) -> CallToolResult:
     from bawwab.cli import _spec
     from bawwab.config import load_config
@@ -82,10 +93,8 @@ def _scan_sync(spec: str, deep: bool) -> CallToolResult:
     from bawwab.store import open_store, report_to_dict
     from bawwab.types import Mode, Verdict
 
-    from bawwab.selfid import is_self_path
-
     target = parse_target(_spec(spec))
-    if target.kind == "local" and is_self_path(target.path):  # R53: not an automatic scan of itself
+    if target.kind == "local" and _is_self_path(target.path):  # R53: not an automatic scan of itself
         return CallToolResult(content=[TextContent(text=_frame(
             "This is bawwab's own installation: it does not scan itself here. To scan it on purpose, "
             "the user runs `bawwab scan <path>` in a terminal."))])

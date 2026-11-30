@@ -18,6 +18,8 @@ real home directory.)
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
+import fcntl
 import hashlib
 import json
 import os
@@ -27,6 +29,8 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
+import threading
 import time
 from datetime import UTC, datetime
 from pathlib import Path
@@ -95,19 +99,23 @@ def git_checkout(spec: str, cache: Path) -> Path:
     if not re.fullmatch(r"[0-9a-f]{40}", sha) or not url.startswith("https://github.com/"):
         raise ValueError("git spec must be an https GitHub URL pinned to a 40-hex commit")
     repo = cache / f"{re.sub(r'[^A-Za-z0-9._-]+', '_', url)}@{sha}"
-    if not (repo / ".fetch-complete").exists():
-        shutil.rmtree(repo, ignore_errors=True)
-        home = cache / ".home"
-        home.mkdir(parents=True, exist_ok=True)
-        cfg = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "protocol.file.allow=never",
-               "-c", "protocol.ext.allow=never"]
-        _run(["git", "init", "-q", str(repo)], 120, home)
-        _run(["git", *cfg, "-C", str(repo), "fetch", "-q", "--depth", "1", "--no-recurse-submodules", "--", url, sha],
-             300, home)
-        _run(["git", *cfg, "-C", str(repo), "-c", "advice.detachedHead=false", "checkout", "-q", "FETCH_HEAD"],
-             120, home)
-        shutil.rmtree(repo / ".git", ignore_errors=True)
-        (repo / ".fetch-complete").write_text(sha)
+    locks = cache / ".locks"
+    locks.mkdir(parents=True, exist_ok=True)
+    with open(locks / f"{repo.name}.lock", "w") as lfh:
+        fcntl.flock(lfh, fcntl.LOCK_EX)
+        if not (repo / ".fetch-complete").exists():
+            shutil.rmtree(repo, ignore_errors=True)
+            home = cache / ".home"
+            home.mkdir(parents=True, exist_ok=True)
+            cfg = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "protocol.file.allow=never",
+                   "-c", "protocol.ext.allow=never"]
+            _run(["git", "init", "-q", str(repo)], 120, home)
+            _run(["git", *cfg, "-C", str(repo), "fetch", "-q", "--depth", "1", "--no-recurse-submodules", "--", url, sha],
+                 300, home)
+            _run(["git", *cfg, "-C", str(repo), "-c", "advice.detachedHead=false", "checkout", "-q", "FETCH_HEAD"],
+                 120, home)
+            shutil.rmtree(repo / ".git", ignore_errors=True)
+            (repo / ".fetch-complete").write_text(sha)
     target = (repo / sub).resolve() if sub else repo
     if repo.resolve() not in (target, *target.parents) or not target.is_dir():
         raise ValueError(f"subdirectory {sub!r} not found at {sha[:12]}")
@@ -146,41 +154,42 @@ def scan_one(t: dict, work: Path) -> dict:
     from bawwab.types import Mode, Target
 
     cfg = Config(mode=Mode.STANDARD, trusted=[])  # trust nothing: no package gets a free pass
-    store = Store(work / "store.db")
-    spec = t["spec"]
-    artifact = None
-    local_path = None
-    if spec.startswith("git:"):
-        path = git_checkout(spec, work / "git")
-        local_path = str(path)
-        artifact = detect_artifact_type(path)
-        target = Target("local", str(path), name="", path=str(path))
-    else:
-        target = parse_target(spec)
-    r = scan_target(target, mode=Mode.STANDARD, cfg=cfg, store=store, no_cache=True, judge=False,
-                    fetch_opts=FetchOpts())
-    findings = []
-    for f in r.findings:
-        ev = sanitise(f.evidence, EVIDENCE_CAP)
-        file = sanitise(f.file, 300) if f.file else None
-        findings.append({
-            "key": finding_key(f.rule, file, f.line, ev), "rule": f.rule, "severity": f.severity.value,
-            "source": f.source, "file": file, "line": f.line, "evidence": ev,
-            "counted": at_least(f.severity, cfg.suspicious),
-        })
-    unscanned = (r.resolved_version == "unknown" and len(r.findings) == 1
-                 and r.findings[0].rule in NOT_SCANNED_RULES and r.findings[0].source == "gate")
-    if not unscanned and r.verdict.value != "clean" and local_path is None:
-        local_path = keep_copy(target, t.get("id") or "target", work)
-    return {
-        "status": "error" if unscanned else "ok",
-        "local_path": local_path,
-        "error": findings[0]["evidence"] if unscanned else None,
-        "verdict": r.verdict.value,
-        "resolved_version": sanitise(r.resolved_version, 120),
-        "artifact_type": artifact,
-        "findings": findings,
-    }
+    with tempfile.TemporaryDirectory(prefix="bw-store-") as sdir:
+        store = Store(Path(sdir) / "store.db")
+        spec = t["spec"]
+        artifact = None
+        local_path = None
+        if spec.startswith("git:"):
+            path = git_checkout(spec, work / "git")
+            local_path = str(path)
+            artifact = detect_artifact_type(path)
+            target = Target("local", str(path), name="", path=str(path))
+        else:
+            target = parse_target(spec)
+        r = scan_target(target, mode=Mode.STANDARD, cfg=cfg, store=store, no_cache=True, judge=False,
+                        fetch_opts=FetchOpts())
+        findings = []
+        for f in r.findings:
+            ev = sanitise(f.evidence, EVIDENCE_CAP)
+            file = sanitise(f.file, 300) if f.file else None
+            findings.append({
+                "key": finding_key(f.rule, file, f.line, ev), "rule": f.rule, "severity": f.severity.value,
+                "source": f.source, "file": file, "line": f.line, "evidence": ev,
+                "counted": at_least(f.severity, cfg.suspicious),
+            })
+        unscanned = (r.resolved_version == "unknown" and len(r.findings) == 1
+                     and r.findings[0].rule in NOT_SCANNED_RULES and r.findings[0].source == "gate")
+        if not unscanned and r.verdict.value != "clean" and local_path is None:
+            local_path = keep_copy(target, t.get("id") or "target", work)
+        return {
+            "status": "error" if unscanned else "ok",
+            "local_path": local_path,
+            "error": findings[0]["evidence"] if unscanned else None,
+            "verdict": r.verdict.value,
+            "resolved_version": sanitise(r.resolved_version, 120),
+            "artifact_type": artifact,
+            "findings": findings,
+        }
 
 
 def child_main(target_json: str, work: str) -> int:
@@ -248,6 +257,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--only", default="", help="comma-separated target ids")
     ap.add_argument("--limit", type=int, default=0)
     ap.add_argument("--timeout", type=float, default=TIMEOUT_S)
+    ap.add_argument("--jobs", type=int, default=1, help="parallel child scanner processes")
     ap.add_argument("--retry-errors", action="store_true")
     ap.add_argument("--child", help=argparse.SUPPRESS)
     a = ap.parse_args(argv)
@@ -273,9 +283,13 @@ def main(argv: list[str] | None = None) -> int:
         todo.append(t)
     if a.limit:
         todo = todo[: a.limit]
-    print(f"{len(todo)} to scan, {len(targets) - len(todo)} already done", file=sys.stderr)
+    print(f"{len(todo)} to scan, {len(targets) - len(todo)} already done (jobs={max(1, a.jobs)})", file=sys.stderr)
     res.setdefault("started_at", datetime.now(UTC).isoformat(timespec="seconds"))
-    for i, t in enumerate(todo, 1):
+    lock = threading.Lock()
+    done_n = 0
+
+    def _run_and_record(t: dict) -> None:
+        nonlocal done_n
         t0 = time.monotonic()
         out = run_child(t, work, a.timeout)
         out.update({
@@ -284,13 +298,25 @@ def main(argv: list[str] | None = None) -> int:
             "scanned_at": datetime.now(UTC).isoformat(timespec="seconds"),
             "bawwab_commit": commit, "bawwab_dirty": dirty, "ruleset_version": RULESET_VERSION,
         })
-        res["results"][t["id"]] = out
-        res.update({"bawwab_commit": commit, "bawwab_dirty": dirty, "ruleset_version": RULESET_VERSION,
-                    "timeout_s": a.timeout, "static_only": True,
-                    "updated_at": datetime.now(UTC).isoformat(timespec="seconds")})
-        save_results(a.out, res)
-        print(f"[{i}/{len(todo)}] {out['duration_s']:>6}s {out['status']:5} {out['verdict'] or '-':10} {t['id']}",
-              file=sys.stderr)
+        with lock:
+            done_n += 1
+            res["results"][t["id"]] = out
+            res.update({"bawwab_commit": commit, "bawwab_dirty": dirty, "ruleset_version": RULESET_VERSION,
+                        "timeout_s": a.timeout, "static_only": True,
+                        "updated_at": datetime.now(UTC).isoformat(timespec="seconds")})
+            save_results(a.out, res)
+            print(f"[{done_n}/{len(todo)}] {out['duration_s']:>6}s {out['status']:5} {out['verdict'] or '-':10} {t['id']}",
+                  file=sys.stderr, flush=True)
+
+    jobs = max(1, a.jobs)
+    if jobs == 1:
+        for t in todo:
+            _run_and_record(t)
+    else:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
+            futs = [pool.submit(_run_and_record, t) for t in todo]
+            for fut in concurrent.futures.as_completed(futs):
+                fut.result()
     return 0
 
 
