@@ -9,7 +9,18 @@ from datetime import datetime, timedelta, timezone
 
 from bawwab.paths import bawwab_home
 from bawwab.ruleset import RULESET_VERSION
-from bawwab.types import Advice, Assessment, Finding, Mode, ScanReport, Severity, Target, Verdict
+from bawwab.types import (
+    Advice,
+    Assessment,
+    Finding,
+    Mode,
+    ScanReport,
+    Severity,
+    Target,
+    Verdict,
+    provisional_finding_id,
+    trust_name,
+)
 
 PENDING_TTL = timedelta(hours=1)
 _ID_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"  # RFC 4648 base32
@@ -108,16 +119,6 @@ def _local_key_parts(key: str) -> tuple[str, str] | None:
         return None
     path, version = head[len("local:"):].rsplit("@", 1)
     return os.path.normpath(path), f"@{version}#{tail}"
-
-
-def item_ids(ident: str, server: str | None = None) -> tuple[str, ...]:
-    """What the approval of a non-clean verdict binds to besides the content key: the item's ident, and for a
-    Claude Code MCP server also `mcp:<name>`, the form the gate knows from `claude mcp add <name> ...` (so an
-    install approved at the gate is accepted by the effect check, under that name only)."""
-    out = (ident,)
-    if server and ident.startswith("claude-code:mcp:"):
-        out += (f"mcp:{server}",)
-    return out
 
 
 def _migrate_7(conn: sqlite3.Connection) -> None:
@@ -231,11 +232,6 @@ def _hash(material: str) -> str:
 
 def _finding_material(key: str, f: Finding, ordinal: int) -> str:
     return f"{key}\0{f.rule}\0{f.file}\0{f.line}\0{f.evidence}\0{ordinal}"
-
-
-def provisional_finding_id(key: str, f: Finding, ordinal: int) -> str:
-    """The id put_report will give this finding unless it collides (then put_report remaps the advice)."""
-    return "F" + _hash(_finding_material(key, f, ordinal))[:6]
 
 
 class Store:
@@ -410,8 +406,6 @@ class Store:
 
     def _trust_scan_snapshot(self, key: str, now: datetime) -> None:
         """Called inside approve's transaction: the approved key's scanned snapshot becomes trusted."""
-        from bawwab.trust import trust_name
-
         row = self._conn.execute("SELECT report, snapshot FROM scans WHERE key=?", (key,)).fetchone()
         if not row or not row["snapshot"]:
             return
@@ -539,133 +533,6 @@ class Store:
                 pass
         return [r["text"] for r in rows
                 if not (r["id"] in keys and (self.is_approved(keys[r["id"]]) or self.is_rejected(keys[r["id"]])))]
-
-    # --- inventory ---
-    def get_inventory_seen(self, ident: str) -> tuple[str, str, str] | None:
-        """(fingerprint, key, verdict) recorded for an installed item, if any."""
-        r = self._conn.execute("SELECT fingerprint, key, verdict FROM inventory_seen WHERE ident=?", (ident,)).fetchone()
-        return (r["fingerprint"], r["key"], r["verdict"]) if r else None
-
-    def put_inventory_seen(self, ident: str, fingerprint: str, key: str, verdict: str) -> None:
-        with self._tx():
-            self._conn.execute(
-                "INSERT OR REPLACE INTO inventory_seen(ident, fingerprint, key, verdict, ts) VALUES (?,?,?,?,?)",
-                (ident, fingerprint, key, verdict, _iso(_now())),
-            )
-
-    def add_baseline(self, ident: str, key: str) -> bool:
-        """Accept `key` as the baseline for `ident` unless one exists already (changes are for the effect check)."""
-        with self._tx():
-            cur = self._conn.execute(
-                "INSERT OR IGNORE INTO baseline(ident, key, accepted_at) VALUES (?,?,?)", (ident, key, _iso(_now()))
-            )
-        return cur.rowcount > 0
-
-    def get_baseline(self) -> dict[str, str]:
-        return {r["ident"]: r["key"] for r in self._conn.execute("SELECT ident, key FROM baseline")}
-
-    # --- first run / effect check ---
-    def get_meta(self, k: str) -> str | None:
-        row = self._conn.execute("SELECT v FROM meta WHERE k=?", (k,)).fetchone()
-        return row[0] if row else None
-
-    def set_meta(self, k: str, v: str) -> None:
-        with self._tx():
-            self._conn.execute("INSERT OR REPLACE INTO meta(k, v) VALUES (?,?)", (k, v))
-
-    def init_state(self) -> str:
-        v = self.get_meta("init_state")
-        return v if v in INIT_STATES else "none"
-
-    def set_init_state(self, v: str) -> None:
-        if v not in INIT_STATES:
-            raise ValueError(v)
-        self.set_meta("init_state", v)
-        self.audit("init", state=v)
-
-    def effect_rows(self, scopes) -> dict[str, dict]:
-        scopes = list(scopes)
-        q = "SELECT * FROM effect_state WHERE scope IN (%s)" % ",".join("?" * len(scopes))
-        return {r["ident"]: dict(r) for r in self._conn.execute(q, scopes)}
-
-    def effect_rows_by_ident(self, ident: str) -> dict | None:
-        r = self._conn.execute("SELECT * FROM effect_state WHERE ident=?", (ident,)).fetchone()
-        return dict(r) if r else None
-
-    def all_effect_rows(self) -> dict[str, dict]:
-        return {r["ident"]: dict(r) for r in self._conn.execute("SELECT * FROM effect_state")}
-
-    def put_effect(self, ident: str, hash_: str, scope: str, status: str, key: str | None = None,
-                   only_new: bool = False) -> None:
-        verb = "INSERT OR IGNORE" if only_new else "INSERT OR REPLACE"
-        with self._tx():
-            self._conn.execute(
-                f"{verb} INTO effect_state(ident, hash, scope, status, key, ts) VALUES (?,?,?,?,?,?)",
-                (ident, hash_, scope, status, key, _iso(_now())),
-            )
-
-    def drop_effect(self, ident: str) -> None:
-        with self._tx():
-            self._conn.execute("DELETE FROM effect_state WHERE ident=?", (ident,))
-
-    def promote_provisional(self, status: str) -> int:
-        with self._tx():
-            return self._conn.execute(
-                "UPDATE effect_state SET status=?, ts=? WHERE status='provisional'", (status, _iso(_now()))
-            ).rowcount
-
-    def add_quarantine(self, qid: str, ident: str, hash_: str, key: str, item: dict, report: dict,
-                       status: str = "active") -> int:
-        """status "active": Claude Code's quarantine (the hook blocks while any is active). "held": an item of an
-        agent bawwab has no blocking hook for (the watcher's hold: recorded and reported, never blocking)."""
-        with self._tx():
-            cur = self._conn.execute(
-                "INSERT INTO quarantine(id, ident, hash, key, item, report, status, created_at)"
-                " VALUES (?,?,?,?,?,?,?,?)",
-                (qid, ident, hash_, key, json.dumps(item), json.dumps(report), status, _iso(_now())),
-            )
-        return int(cur.lastrowid)
-
-    def set_disabled(self, qrow: int, plan: dict | None, state: str | None) -> None:
-        """How a quarantined item was switched off (bawwab/agents/claude_code.py disable_plan) and its state."""
-        if state is not None and state not in DISABLE_STATES:
-            raise ValueError(state)
-        with self._tx():
-            self._conn.execute("UPDATE quarantine SET disabled=?, dstate=? WHERE qrow=?",
-                               (None if plan is None else json.dumps(plan), state, qrow))
-
-    def disabled_rows(self, status: str, states: tuple = ("pending", "done")) -> list[dict]:
-        """Quarantine rows with that status whose item bawwab switched off and has not settled yet."""
-        marks = ",".join("?" * len(states))
-        rows = self._conn.execute(
-            f"SELECT * FROM quarantine WHERE status=? AND dstate IN ({marks}) ORDER BY qrow", (status, *states)
-        ).fetchall()
-        return [dict(r) for r in rows]
-
-    def active_quarantine(self) -> list[dict]:
-        return self.quarantine_rows("active")
-
-    def quarantine_rows(self, status: str) -> list[dict]:
-        rows = self._conn.execute("SELECT * FROM quarantine WHERE status=? ORDER BY qrow", (status,)).fetchall()
-        return [dict(r) for r in rows]
-
-    def quarantine_by_id(self, qid: str) -> dict | None:
-        row = self._conn.execute(
-            "SELECT * FROM quarantine WHERE id=? ORDER BY (status='active') DESC, qrow DESC LIMIT 1",
-            (qid.strip().upper(),),
-        ).fetchone()
-        return dict(row) if row else None
-
-    def set_quarantine(self, qrow: int, status: str | None = None, qid: str | None = None) -> None:
-        with self._tx():
-            if status is not None:
-                self._conn.execute("UPDATE quarantine SET status=? WHERE qrow=?", (status, qrow))
-            if qid is not None:
-                self._conn.execute("UPDATE quarantine SET id=? WHERE qrow=?", (qid, qrow))
-
-    def pending_key(self, pid: str) -> str | None:
-        row = self._conn.execute("SELECT key FROM pending WHERE id=?", (pid.strip().upper(),)).fetchone()
-        return row[0] if row else None
 
     def pending_report(self, pid: str) -> dict | None:
         row = self._conn.execute("SELECT report FROM pending WHERE id=?", (pid.strip().upper(),)).fetchone()

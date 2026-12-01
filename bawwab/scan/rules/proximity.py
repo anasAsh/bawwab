@@ -22,7 +22,7 @@ import re
 from collections import Counter
 from functools import lru_cache
 
-from bawwab.scan.rules import parsing
+import bawwab.scan.rules.parsing as parsing
 
 SCOPE_MAX_BYTES = 16 << 10
 WINDOW_BYTES = 1024

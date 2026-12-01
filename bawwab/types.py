@@ -1,11 +1,34 @@
 from __future__ import annotations
 
+import hashlib
+import re
+import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
 from pathlib import Path
 from typing import Literal
+
+MAX_LINE = 160
+_ANSI = re.compile(
+    r"\x1b\[[0-?]*[ -/]*[@-~]"  # CSI
+    r"|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?"  # OSC
+    r"|\x1b[PX^_][^\x1b]*(?:\x1b\\)?"  # DCS/SOS/PM/APC
+    r"|\x1b[@-Z\\-_]"  # other 2-byte escapes
+)
+_NEWLINES = re.compile(r"[\r\n\t\v\f\u0085\u2028\u2029]+")
+
+
+def sanitise(s: object, cap: int | None = MAX_LINE) -> str:
+    """Make untrusted text safe to print: no escapes, control/format chars or newlines; capped."""
+    text = _ANSI.sub("", str(s))
+    text = _NEWLINES.sub(" ", text)
+    text = "".join(c for c in text if unicodedata.category(c) not in ("Cc", "Cf", "Cs", "Co"))
+    text = text.strip()
+    if cap is not None and len(text) > cap:
+        text = text[: cap - 1] + "…"
+    return text
 
 
 class Severity(StrEnum):
@@ -146,3 +169,18 @@ class ScanReport:
     scanned_at: datetime
     diff_summary: str | None = None
     advice: Advice | None = None
+
+
+def trust_name(t: Target) -> str:
+    """The name trusted snapshots are filed under for a target."""
+    if t.kind in ("npm", "pypi", "docker"):
+        return f"{t.kind}:{t.name}"
+    if t.kind in ("git", "remote"):
+        return f"{t.kind}:{t.url or t.raw}"
+    return f"local:{t.origin or t.path or t.raw}"
+
+
+def provisional_finding_id(key: str, f: Finding, ordinal: int) -> str:
+    """The id put_report will give this finding unless it collides (then put_report remaps the advice)."""
+    mat = f"{key}\0{f.rule}\0{f.file}\0{f.line}\0{f.evidence}\0{ordinal}"
+    return "F" + hashlib.sha256(mat.encode()).hexdigest()[:6]

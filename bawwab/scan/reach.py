@@ -893,11 +893,11 @@ def _seed_plugin(st: _State, d: str) -> None:
     if isinstance(doc, dict):
         for s in _strings(doc):
             _json_string_ref(st, d, s)
-    # each bundled server's command and args (bawwab.scan._bundled_servers)
+    # each bundled server's command and args
     try:
-        from bawwab.scan import _bundled_servers
+        from bawwab.scan.files import bundled_servers
 
-        servers = _bundled_servers(st.root / d if d else st.root)
+        servers = bundled_servers(st.root / d if d else st.root)
     except Exception:  # noqa: BLE001 - best effort; the manifests' strings are followed anyway
         servers = {}
     for spec in servers.values():

@@ -10,11 +10,10 @@ import json
 import posixpath
 from dataclasses import dataclass, field
 
-from bawwab.report import sanitise
 from bawwab.sandbox.canary import HOME, Matcher, decoy_paths, is_own_host
 from bawwab.sandbox.strace import Event, dns_qname, parse_line
 from bawwab.scan.rules.code import EXFIL_HOST_RE
-from bawwab.types import Finding, Severity, ToolInfo
+from bawwab.types import Finding, Severity, ToolInfo, sanitise
 
 WORK = "/work"
 EVIDENCE_CAP = 240

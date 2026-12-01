@@ -17,8 +17,19 @@ from pathlib import Path
 
 from bawwab.scan.files import ExtraText, ScanFile
 from bawwab.scan.judge.backends import Backend
-from bawwab.scan.review import prompt as P
-from bawwab.types import ASSESSMENTS, RECOMMENDATIONS, Advice, Assessment, Finding, ScanReport, Severity, Verdict
+import bawwab.scan.review.prompt as P
+from bawwab.types import (
+    ASSESSMENTS,
+    RECOMMENDATIONS,
+    Advice,
+    Assessment,
+    Finding,
+    ScanReport,
+    Severity,
+    Verdict,
+    provisional_finding_id,
+    sanitise,
+)
 
 MIN_QUOTE = 20  # as the judge's grounding rule
 MIN_WHOLE_LINE = 6  # a shorter quote must be a whole source line (e.g. one file name in a list), never a fragment
@@ -116,7 +127,6 @@ class _Root:
 
 
 def _clip(s: object, n: int = 80) -> str:
-    from bawwab.report import sanitise
 
     return sanitise(s, n)
 
@@ -129,7 +139,6 @@ def counted_findings(report: ScanReport, threshold: Severity) -> list[Finding]:
 
 
 def _keys(report: ScanReport, counted: list[Finding]) -> dict[str, Finding]:
-    from bawwab.store import provisional_finding_id
 
     out: dict[str, Finding] = {}
     for c in counted:
@@ -316,7 +325,6 @@ def validate(
     counted: list[Finding] | None = None, threshold: Severity = Severity.MED, extra: Iterable[ExtraText] = (),
 ) -> Advice:
     """Check the reviewer's answer; any failed check is cant-tell with the reason. Never raises."""
-    from bawwab.report import sanitise
 
     try:
         r = root if isinstance(root, _Root) else _Root(root, extra)
@@ -329,7 +337,6 @@ def validate(
 
 
 def _validate(answer: object, report: ScanReport, root: _Root, keyed: dict[str, Finding]) -> Advice:
-    from bawwab.report import sanitise
 
     if not isinstance(answer, dict):
         raise _CantTell("the reviewer's answer was not a JSON object")
@@ -389,7 +396,6 @@ def review(
     extra: Iterable[ExtraText] = (),
 ) -> Advice:
     """Claude's recommendation on a scanned report. Never raises; never changes the report."""
-    from bawwab.report import sanitise
 
     try:
         return _review(fetched_root, report, files, backend, budget, counted, threshold, list(extra))

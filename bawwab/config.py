@@ -15,17 +15,6 @@ LEVELS = ("low", "medium", "high")
 DEFAULT_LEVEL = "high"
 
 
-def blocks(level: str, verdict: Verdict) -> bool:
-    """high blocks anything not clean; medium blocks malicious only; low never blocks (it warns)."""
-    if verdict == Verdict.CLEAN:
-        return False
-    if level == "low":
-        return False
-    if level == "medium":
-        return verdict == Verdict.MALICIOUS
-    return True  # high, or an unknown level: fail closed
-
-
 @dataclass
 class Config:
     mode: Mode = Mode.STANDARD
@@ -124,28 +113,6 @@ def _tighten(cfg: Config, d: dict) -> Config:
     if rv.get("enabled") is True:
         out.review_enabled = True
     return out
-
-
-def level_is_set() -> bool:
-    """The user has chosen a level (it is in ~/.bawwab/config.json); until then the level is high."""
-    data, _ = _read(bawwab_home() / "config.json")
-    return bool(data) and data.get("level") in LEVELS
-
-
-def set_level(level: str) -> None:
-    """Write the level into ~/.bawwab/config.json, keeping its other keys (an unreadable file is replaced)."""
-    import os
-
-    if level not in LEVELS:
-        raise ValueError(f"level must be one of {', '.join(LEVELS)}")
-    path = bawwab_home() / "config.json"
-    data, _ = _read(path)
-    data = dict(data or {})
-    data["level"] = level
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".config.json.{os.getpid()}.tmp")
-    tmp.write_text(json.dumps(data, indent=2) + "\n")
-    os.replace(tmp, path)
 
 
 def load_config(project_dir: Path | None = None) -> Config:

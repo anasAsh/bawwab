@@ -11,13 +11,17 @@ MED `files.truncated` (refused()). Refusals are remembered per text so later pas
 """
 from __future__ import annotations
 
+import ast
 import os
 from collections import OrderedDict
+from dataclasses import dataclass
 
 from tree_sitter_language_pack import get_parser
 
 PARSE_GROWTH_LIMIT = 512 << 20  # bytes of RSS growth allowed while one tree-sitter parse runs
 PY_TOKEN_LIMIT = 600_000  # estimated tokens; real code is ~4-6 bytes/token, so ~3 MB of dense Python
+PARSE_CACHE_MAX_BYTES = 512 << 10  # only cache small/normal files; huge bundles stream without pinning trees
+PARSE_CACHE_MAX_ENTRIES = 16
 _CHUNK = 1 << 16
 _CHECK_EVERY = 32  # progress callbacks between RSS reads (~3 us each)
 
@@ -26,6 +30,22 @@ _WORDMAP = bytes(0x61 if (chr(i).isalnum() or chr(i) in "_$" or i >= 0x80) else 
 
 _refused: OrderedDict[tuple, None] = OrderedDict()  # (len, hash) of texts refused; bounded LRU
 _REFUSED_MAX = 4096
+_js_cache: OrderedDict[tuple[int, int, str, int], object] = OrderedDict()
+_py_cache: OrderedDict[tuple[int, int, int], ast.AST] = OrderedDict()
+
+
+@dataclass(frozen=True)
+class ParsedUnit:
+    """Single-pass parsed representation of a source file shared across static rules."""
+
+    rel: str
+    lang: str
+    py_tree: ast.AST | None = None
+    js_tree: object | None = None
+
+    @property
+    def js_root(self):
+        return None if self.js_tree is None else self.js_tree.root_node
 
 try:
     _PAGE = os.sysconf("SC_PAGE_SIZE")
@@ -76,14 +96,28 @@ def refused(text: str) -> bool:
     return bool(_refused) and (_key(text) in _refused or _key(text.encode()) in _refused)
 
 
+def _lru_put(cache: OrderedDict, key: tuple, value: object) -> None:
+    cache[key] = value
+    cache.move_to_end(key)
+    while len(cache) > PARSE_CACHE_MAX_ENTRIES:
+        cache.popitem(last=False)
+
+
 def clear() -> None:
     _refused.clear()
+    _js_cache.clear()
+    _py_cache.clear()
 
 
 def js_tree(src: bytes, lang: str):
     """A tree-sitter tree, or None when the parse would grow the process past PARSE_GROWTH_LIMIT."""
     if _key(src) in _refused:
         return None
+    cacheable = len(src) <= PARSE_CACHE_MAX_BYTES
+    ckey = (len(src), hash(src), lang, PARSE_GROWTH_LIMIT)
+    if cacheable and ckey in _js_cache:
+        _js_cache.move_to_end(ckey)
+        return _js_cache[ckey]
     parser = get_parser(lang)
     limit = _rss() + PARSE_GROWTH_LIMIT
     n = 0
@@ -97,11 +131,14 @@ def js_tree(src: bytes, lang: str):
         return src[offset : offset + _CHUNK]
 
     try:
-        return parser.parse(read, progress_callback=progress)
+        tree = parser.parse(read, progress_callback=progress)
     except ValueError:  # cancelled by progress()
         parser.reset()
         _remember(src)
         return None
+    if cacheable:
+        _lru_put(_js_cache, ckey, tree)
+    return tree
 
 
 def js_root(src: bytes, lang: str):
@@ -126,8 +163,33 @@ def py_ok(text: str) -> bool:
 
 def py_parse(text: str):
     """ast.parse under the token budget; ValueError (callers' existing unparseable path) when refused."""
-    import ast
-
     if not py_ok(text):
         raise ValueError("file too large to parse within the memory budget")
-    return ast.parse(text)
+    cacheable = len(text) <= PARSE_CACHE_MAX_BYTES
+    ckey = (len(text), hash(text), PY_TOKEN_LIMIT)
+    if cacheable and ckey in _py_cache:
+        _py_cache.move_to_end(ckey)
+        return _py_cache[ckey]
+    tree = ast.parse(text)
+    if cacheable:
+        _lru_put(_py_cache, ckey, tree)
+    return tree
+
+
+def parse_unit(rel: str, text: str) -> ParsedUnit:
+    """Parse `text` once into a `ParsedUnit` (Python AST or JS/TS tree-sitter tree)."""
+    low = rel.lower()
+    if low.endswith((".py", ".pyw")):
+        try:
+            return ParsedUnit(rel=rel, lang="python", py_tree=py_parse(text))
+        except (SyntaxError, ValueError):
+            return ParsedUnit(rel=rel, lang="python")
+    if low.endswith(".tsx"):
+        lang = "tsx"
+    elif low.endswith((".ts", ".mts", ".cts")):
+        lang = "typescript"
+    elif low.endswith((".js", ".mjs", ".cjs", ".jsx")):
+        lang = "javascript"
+    else:
+        return ParsedUnit(rel=rel, lang="text")
+    return ParsedUnit(rel=rel, lang=lang, js_tree=js_tree(text.encode(), lang))
