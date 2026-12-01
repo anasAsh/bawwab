@@ -14,7 +14,7 @@ without relying on fragile same-UID shell parsing.
 [![license](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 [![report](https://img.shields.io/badge/report-popular%20extensions%20scan-0b5cad)](https://anasash.github.io/bawwab/)
 
-**[See the scan report →](https://anasash.github.io/bawwab/)** The most popular MCP servers, skills and plugins (302 in
+**[See the scan report →](https://anasash.github.io/bawwab/)** The most popular MCP servers, skills and plugins (298 in
 the latest scan), scanned by Bawwab's static rules, with a reviewed note on every flagged finding.
 
 ```text

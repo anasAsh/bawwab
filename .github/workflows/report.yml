@@ -68,7 +68,7 @@ jobs:
         if: env.RESCAN == 'true'
         # Outside the real home: on GitHub runners $RUNNER_TEMP is under /home/runner, and scan.py refuses an
         # XDG or work dir inside the real home.
-        run: REPORT_PYTHON=.venv/bin/python REPORT_WORK=/var/tmp/bawwab-report-work report/run_scan.sh --out "$RESULTS"
+        run: REPORT_PYTHON=.venv/bin/python REPORT_WORK=/var/tmp/bawwab-report-work report/run_scan.sh --out "$RESULTS" --jobs 4
       - name: Build the site
         run: uv run python report/build_site.py --allow-unreviewed --results "$RESULTS"
       - name: List findings awaiting review

@@ -41,9 +41,7 @@ jobs:
       - name: Plugin-shape tests
         run: >-
           uv run pytest -q -p no:cacheprovider
-          tests/test_plugin_self.py tests/test_plugin_workflow.py
-          tests/test_e2e.py::test_plugin_manifest tests/test_e2e.py::test_marketplace_manifest
-          tests/test_e2e.py::test_hooks_manifest
+          tests/test_plugin_shape.py tests/test_runtime.py tests/test_runtime_attacks.py
       - name: Build the plugin tree
         run: |
           python3 scripts/build_plugin.py "$RUNNER_TEMP/plugin"
